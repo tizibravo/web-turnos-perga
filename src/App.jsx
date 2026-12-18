@@ -18,18 +18,24 @@ import {
 } from 'lucide-react'
 import { supabase } from './supabase'
 
-const HORARIOS_DIA = [
-  '09:00',
-  '10:00',
-  '11:00',
-  '12:00',
-  '14:00',
-  '15:00',
-  '16:00',
-  '17:00',
-  '18:00',
-  '19:00',
-]
+const generarHorarios = (inicio, fin) => {
+  const lista = []
+  for (let h = inicio; h <= fin; h++) {
+    const hh = String(h).padStart(2, "0")
+    lista.push(`${hh}:00`)
+    if (h < fin) lista.push(`${hh}:30`)
+  }
+  return lista
+}
+
+const obtenerHorariosPorFecha = (fechaStr) => {
+  if (!fechaStr) return []
+  const [y, m, d] = fechaStr.split("-").map(Number)
+  const diaSemana = new Date(y, m - 1, d).getDay() // 0 = Dom, 6 = Sáb
+  if (diaSemana === 0) return [] // Domingo cerrado
+  if (diaSemana === 6) return generarHorarios(9, 13) // Sábado 9 a 13
+  return generarHorarios(9, 20) // Lunes a Viernes 9 a 20
+}
 
 const aFechaLocal = (iso) => {
   const d = new Date(iso)
@@ -64,6 +70,7 @@ export default function App() {
   const [horariosOcupados, setHorariosOcupados] = useState(new Set())
   const [cargandoHorarios, setCargandoHorarios] = useState(false)
 
+
   // Estado formulario Cliente
   const [nombre, setNombre] = useState('')
   const [telefono, setTelefono] = useState('')
@@ -73,6 +80,7 @@ export default function App() {
     return aFechaLocal(manana.toISOString())
   })
   const [hora, setHora] = useState('')
+  const horariosDelDia = useMemo(() => obtenerHorariosPorFecha(fecha), [fecha])
   const [enviando, setEnviando] = useState(false)
   const [turnoCreado, setTurnoCreado] = useState(null)
   const [errorMsg, setErrorMsg] = useState('')
@@ -416,7 +424,11 @@ export default function App() {
                     </div>
 
                     <div className="mt-2 grid grid-cols-3 gap-2 sm:grid-cols-5">
-                      {HORARIOS_DIA.map((h) => {
+                      {horariosDelDia.length === 0 ? (
+                        <div className="col-span-full rounded-xl border border-dashed border-slate-300 bg-slate-50 py-4 text-center text-xs font-medium text-slate-500">
+                          Los domingos está cerrado. Elegí otro día.
+                        </div>
+                      ) : horariosDelDia.map((h) => {
                         const ocupado = horariosOcupados.has(h)
                         const seleccionado = hora === h
 
@@ -428,10 +440,10 @@ export default function App() {
                             onClick={() => setHora(h)}
                             className={`flex items-center justify-center gap-1 rounded-xl border py-2.5 text-xs font-semibold transition ${
                               ocupado
-                                ? 'cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400 line-through'
+                                ? "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400 line-through"
                                 : seleccionado
-                                ? 'border-emerald-600 bg-emerald-600 text-white shadow-sm'
-                                : 'border-slate-200 bg-white text-slate-700 hover:border-emerald-400 hover:bg-emerald-50'
+                                ? "border-emerald-600 bg-emerald-600 text-white shadow-sm"
+                                : "border-slate-200 bg-white text-slate-700 hover:border-emerald-400 hover:bg-emerald-50"
                             }`}
                           >
                             {ocupado && <Lock className="h-3 w-3" />}
