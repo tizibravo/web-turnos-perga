@@ -15,26 +15,38 @@ import {
   Lock,
   LogOut,
   ShieldCheck,
+  Settings,
+  Save,
 } from 'lucide-react'
 import { supabase } from './supabase'
 
-const generarHorarios = (inicio, fin) => {
+const CONFIG_DEFAULT = [
+  { dia_semana: 1, nombre_dia: 'Lunes', activo: true, hora_inicio: '09:00', hora_fin: '20:00', intervalo_min: 30 },
+  { dia_semana: 2, nombre_dia: 'Martes', activo: true, hora_inicio: '09:00', hora_fin: '20:00', intervalo_min: 30 },
+  { dia_semana: 3, nombre_dia: 'Miércoles', activo: true, hora_inicio: '09:00', hora_fin: '20:00', intervalo_min: 30 },
+  { dia_semana: 4, nombre_dia: 'Jueves', activo: true, hora_inicio: '09:00', hora_fin: '20:00', intervalo_min: 30 },
+  { dia_semana: 5, nombre_dia: 'Viernes', activo: true, hora_inicio: '09:00', hora_fin: '20:00', intervalo_min: 30 },
+  { dia_semana: 6, nombre_dia: 'Sábado', activo: true, hora_inicio: '09:00', hora_fin: '13:00', intervalo_min: 30 },
+  { dia_semana: 0, nombre_dia: 'Domingo', activo: false, hora_inicio: '09:00', hora_fin: '13:00', intervalo_min: 30 },
+]
+
+const generarHorariosDesdeConfig = (cfg) => {
+  if (!cfg || !cfg.activo) return []
+  const [hi, mi] = cfg.hora_inicio.split(':').map(Number)
+  const [hf, mf] = cfg.hora_fin.split(':').map(Number)
+  const inicioMin = hi * 60 + mi
+  const finMin = hf * 60 + mf
+  const paso = Number(cfg.intervalo_min) || 30
+
+  if (paso <= 0 || inicioMin > finMin) return []
+
   const lista = []
-  for (let h = inicio; h <= fin; h++) {
-    const hh = String(h).padStart(2, "0")
-    lista.push(`${hh}:00`)
-    if (h < fin) lista.push(`${hh}:30`)
+  for (let m = inicioMin; m <= finMin; m += paso) {
+    const hh = String(Math.floor(m / 60)).padStart(2, '0')
+    const mm = String(m % 60).padStart(2, '0')
+    lista.push(`${hh}:${mm}`)
   }
   return lista
-}
-
-const obtenerHorariosPorFecha = (fechaStr) => {
-  if (!fechaStr) return []
-  const [y, m, d] = fechaStr.split("-").map(Number)
-  const diaSemana = new Date(y, m - 1, d).getDay() // 0 = Dom, 6 = Sáb
-  if (diaSemana === 0) return [] // Domingo cerrado
-  if (diaSemana === 6) return generarHorarios(9, 13) // Sábado 9 a 13
-  return generarHorarios(9, 20) // Lunes a Viernes 9 a 20
 }
 
 const aFechaLocal = (iso) => {
@@ -54,6 +66,7 @@ const aHoraLocal = (iso) => {
 
 export default function App() {
   const [vista, setVista] = useState('cliente') // 'cliente' | 'dueno'
+  const [subVistaDueno, setSubVistaDueno] = useState('agenda') // 'agenda' | 'horarios'
   const [session, setSession] = useState(null)
 
   // Login dueño
@@ -61,6 +74,11 @@ export default function App() {
   const [password, setPassword] = useState('')
   const [loginError, setLoginError] = useState('')
   const [logueando, setLogueando] = useState(false)
+
+  // Configuración de horarios desde Supabase
+  const [configHorarios, setConfigHorarios] = useState(CONFIG_DEFAULT)
+  const [guardandoConfig, setGuardandoConfig] = useState(false)
+  const [configGuardadaMsg, setConfigGuardadaMsg] = useState('')
 
   // Datos de agenda (solo cuando el dueño está logueado)
   const [turnos, setTurnos] = useState([])
@@ -70,8 +88,7 @@ export default function App() {
   const [horariosOcupados, setHorariosOcupados] = useState(new Set())
   const [cargandoHorarios, setCargandoHorarios] = useState(false)
 
-
-  // Estado formulario Cliente
+  // Estado formulario Cliente (declarado ANTES de cualquier useMemo que lo use)
   const [nombre, setNombre] = useState('')
   const [telefono, setTelefono] = useState('')
   const [fecha, setFecha] = useState(() => {
@@ -80,7 +97,6 @@ export default function App() {
     return aFechaLocal(manana.toISOString())
   })
   const [hora, setHora] = useState('')
-  const horariosDelDia = useMemo(() => obtenerHorariosPorFecha(fecha), [fecha])
   const [enviando, setEnviando] = useState(false)
   const [turnoCreado, setTurnoCreado] = useState(null)
   const [errorMsg, setErrorMsg] = useState('')
@@ -88,6 +104,15 @@ export default function App() {
   // Filtros Panel Dueño
   const [filtroEstado, setFiltroEstado] = useState('todos')
   const [busqueda, setBusqueda] = useState('')
+
+  // Calcula los horarios disponibles para la fecha seleccionada según configHorarios
+  const horariosDelDia = useMemo(() => {
+    if (!fecha) return []
+    const [y, m, d] = fecha.split('-').map(Number)
+    const diaSemana = new Date(y, m - 1, d).getDay()
+    const cfg = configHorarios.find((c) => c.dia_semana === diaSemana)
+    return generarHorariosDesdeConfig(cfg)
+  }, [fecha, configHorarios])
 
   // Escucha sesión de Supabase Auth
   useEffect(() => {
@@ -102,6 +127,26 @@ export default function App() {
     })
 
     return () => subscription.unsubscribe()
+  }, [])
+
+  // Cargar configuración de días/horarios (público)
+  const cargarConfigHorarios = async () => {
+    const { data, error } = await supabase
+      .from('horarios_config')
+      .select('*')
+
+    if (!error && data && data.length > 0) {
+      // Ordenar Lunes (1) a Sábado (6) y Domingo (0) al final
+      const orden = [1, 2, 3, 4, 5, 6, 0]
+      const ordenados = [...data].sort(
+        (a, b) => orden.indexOf(a.dia_semana) - orden.indexOf(b.dia_semana)
+      )
+      setConfigHorarios(ordenados)
+    }
+  }
+
+  useEffect(() => {
+    cargarConfigHorarios()
   }, [])
 
   // Cargar horarios ocupados públicos cuando cambia la fecha
@@ -137,14 +182,15 @@ export default function App() {
   useEffect(() => {
     if (vista === 'dueno' && session) {
       cargarTurnos()
+      cargarConfigHorarios()
     }
   }, [vista, session])
 
   useEffect(() => {
-    if (hora && horariosOcupados.has(hora)) {
+    if (hora && (horariosOcupados.has(hora) || !horariosDelDia.includes(hora))) {
       setHora('')
     }
-  }, [horariosOcupados, hora])
+  }, [horariosOcupados, horariosDelDia, hora])
 
   const handleLogin = async (e) => {
     e.preventDefault()
@@ -165,6 +211,31 @@ export default function App() {
     await supabase.auth.signOut()
     setTurnos([])
     setVista('cliente')
+  }
+
+  const actualizarDiaConfig = (diaSemana, campo, valor) => {
+    setConfigGuardadaMsg('')
+    setConfigHorarios((prev) =>
+      prev.map((c) =>
+        c.dia_semana === diaSemana ? { ...c, [campo]: valor } : c
+      )
+    )
+  }
+
+  const guardarConfigHorarios = async () => {
+    setGuardandoConfig(true)
+    setConfigGuardadaMsg('')
+
+    const { error } = await supabase
+      .from('horarios_config')
+      .upsert(configHorarios, { onConflict: 'dia_semana' })
+
+    setGuardandoConfig(false)
+    if (error) {
+      setConfigGuardadaMsg('❌ Error al guardar: ' + error.message)
+    } else {
+      setConfigGuardadaMsg('✅ Horarios guardados correctamente.')
+    }
   }
 
   const handleReservar = async (e) => {
@@ -416,7 +487,10 @@ export default function App() {
                       </label>
                       <button
                         type="button"
-                        onClick={() => cargarDisponibilidad(fecha)}
+                        onClick={() => {
+                          cargarDisponibilidad(fecha)
+                          cargarConfigHorarios()
+                        }}
                         className="text-xs font-medium text-emerald-600 hover:underline"
                       >
                         {cargandoHorarios ? 'Actualizando...' : 'Actualizar'}
@@ -426,31 +500,33 @@ export default function App() {
                     <div className="mt-2 grid grid-cols-3 gap-2 sm:grid-cols-5">
                       {horariosDelDia.length === 0 ? (
                         <div className="col-span-full rounded-xl border border-dashed border-slate-300 bg-slate-50 py-4 text-center text-xs font-medium text-slate-500">
-                          Los domingos está cerrado. Elegí otro día.
+                          Este día no hay atención. Elegí otro día.
                         </div>
-                      ) : horariosDelDia.map((h) => {
-                        const ocupado = horariosOcupados.has(h)
-                        const seleccionado = hora === h
+                      ) : (
+                        horariosDelDia.map((h) => {
+                          const ocupado = horariosOcupados.has(h)
+                          const seleccionado = hora === h
 
-                        return (
-                          <button
-                            type="button"
-                            key={h}
-                            disabled={ocupado}
-                            onClick={() => setHora(h)}
-                            className={`flex items-center justify-center gap-1 rounded-xl border py-2.5 text-xs font-semibold transition ${
-                              ocupado
-                                ? "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400 line-through"
-                                : seleccionado
-                                ? "border-emerald-600 bg-emerald-600 text-white shadow-sm"
-                                : "border-slate-200 bg-white text-slate-700 hover:border-emerald-400 hover:bg-emerald-50"
-                            }`}
-                          >
-                            {ocupado && <Lock className="h-3 w-3" />}
-                            {h}
-                          </button>
-                        )
-                      })}
+                          return (
+                            <button
+                              type="button"
+                              key={h}
+                              disabled={ocupado}
+                              onClick={() => setHora(h)}
+                              className={`flex items-center justify-center gap-1 rounded-xl border py-2.5 text-xs font-semibold transition ${
+                                ocupado
+                                  ? 'cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400 line-through'
+                                  : seleccionado
+                                  ? 'border-emerald-600 bg-emerald-600 text-white shadow-sm'
+                                  : 'border-slate-200 bg-white text-slate-700 hover:border-emerald-400 hover:bg-emerald-50'
+                              }`}
+                            >
+                              {ocupado && <Lock className="h-3 w-3" />}
+                              {h}
+                            </button>
+                          )
+                        })
+                      )}
                     </div>
                   </div>
 
@@ -515,7 +591,7 @@ export default function App() {
               Acceso Dueño
             </h1>
             <p className="mt-1 text-center text-sm text-slate-500">
-              Iniciá sesión para ver y gestionar tu agenda.
+              Iniciá sesión para gestionar tu agenda y tus horarios.
             </p>
 
             {loginError && (
@@ -561,159 +637,290 @@ export default function App() {
         ) : (
           /* Panel Dueño Autenticado */
           <div className="space-y-6">
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-                <p className="text-xs font-medium text-slate-500">Total turnos</p>
-                <p className="mt-1 text-2xl font-bold text-slate-900">{contadores.todos}</p>
-              </div>
-              <div className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4 shadow-sm">
-                <p className="text-xs font-medium text-emerald-700">Confirmados</p>
-                <p className="mt-1 text-2xl font-bold text-emerald-800">{contadores.confirmado}</p>
-              </div>
-              <div className="rounded-2xl border border-amber-200 bg-amber-50/60 p-4 shadow-sm">
-                <p className="text-xs font-medium text-amber-700">Pendientes</p>
-                <p className="mt-1 text-2xl font-bold text-amber-800">{contadores.pendiente}</p>
-              </div>
-              <div className="rounded-2xl border border-rose-200 bg-rose-50/60 p-4 shadow-sm">
-                <p className="text-xs font-medium text-rose-700">A reprogramar</p>
-                <p className="mt-1 text-2xl font-bold text-rose-800">{contadores.reprogramar}</p>
-              </div>
+            {/* Sub-navegación Agenda / Horarios */}
+            <div className="flex items-center gap-2 border-b border-slate-200 pb-3">
+              <button
+                onClick={() => setSubVistaDueno('agenda')}
+                className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-medium transition ${
+                  subVistaDueno === 'agenda'
+                    ? 'bg-slate-900 text-white'
+                    : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                <Calendar className="h-4 w-4" /> Agenda de turnos
+              </button>
+              <button
+                onClick={() => setSubVistaDueno('horarios')}
+                className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-medium transition ${
+                  subVistaDueno === 'horarios'
+                    ? 'bg-slate-900 text-white'
+                    : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                <Settings className="h-4 w-4" /> Configurar horarios
+              </button>
             </div>
 
-            <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex flex-wrap gap-1.5">
-                {[
-                  { id: 'todos', label: 'Todos' },
-                  { id: 'confirmado', label: 'Confirmados' },
-                  { id: 'pendiente', label: 'Pendientes' },
-                  { id: 'reprogramar', label: 'Reprogramar' },
-                ].map((f) => (
-                  <button
-                    key={f.id}
-                    onClick={() => setFiltroEstado(f.id)}
-                    className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-                      filtroEstado === f.id
-                        ? 'bg-slate-900 text-white'
-                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                    }`}
-                  >
-                    {f.label}
-                  </button>
-                ))}
-              </div>
-
-              <div className="flex items-center gap-2">
-                <div className="relative w-full sm:w-56">
-                  <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-                  <input
-                    type="text"
-                    value={busqueda}
-                    onChange={(e) => setBusqueda(e.target.value)}
-                    placeholder="Buscar paciente..."
-                    className="w-full rounded-xl border border-slate-300 py-1.5 pl-9 pr-3 text-sm focus:border-slate-500 focus:outline-none"
-                  />
+            {subVistaDueno === 'agenda' ? (
+              <>
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+                    <p className="text-xs font-medium text-slate-500">Total turnos</p>
+                    <p className="mt-1 text-2xl font-bold text-slate-900">{contadores.todos}</p>
+                  </div>
+                  <div className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4 shadow-sm">
+                    <p className="text-xs font-medium text-emerald-700">Confirmados</p>
+                    <p className="mt-1 text-2xl font-bold text-emerald-800">{contadores.confirmado}</p>
+                  </div>
+                  <div className="rounded-2xl border border-amber-200 bg-amber-50/60 p-4 shadow-sm">
+                    <p className="text-xs font-medium text-amber-700">Pendientes</p>
+                    <p className="mt-1 text-2xl font-bold text-amber-800">{contadores.pendiente}</p>
+                  </div>
+                  <div className="rounded-2xl border border-rose-200 bg-rose-50/60 p-4 shadow-sm">
+                    <p className="text-xs font-medium text-rose-700">A reprogramar</p>
+                    <p className="mt-1 text-2xl font-bold text-rose-800">{contadores.reprogramar}</p>
+                  </div>
                 </div>
-                <button
-                  onClick={cargarTurnos}
-                  title="Actualizar agenda"
-                  className="inline-flex items-center justify-center rounded-xl border border-slate-300 bg-white p-2 text-slate-700 hover:bg-slate-50"
-                >
-                  <RefreshCw className={`h-4 w-4 ${cargandoTurnos ? 'animate-spin' : ''}`} />
-                </button>
-              </div>
-            </div>
 
-            {turnosPorDia.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-12 text-center text-sm text-slate-400">
-                {cargandoTurnos
-                  ? 'Cargando agenda...'
-                  : 'No hay turnos registrados para mostrar.'}
-              </div>
-            ) : (
-              <div className="space-y-6">
-                {turnosPorDia.map(([diaKey, lista]) => {
-                  const [y, m, d] = diaKey.split('-')
-                  const fechaObj = new Date(Number(y), Number(m) - 1, Number(d))
-                  const tituloDia = fechaObj.toLocaleDateString('es-AR', {
-                    weekday: 'long',
-                    day: 'numeric',
-                    month: 'long',
-                  })
+                <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex flex-wrap gap-1.5">
+                    {[
+                      { id: 'todos', label: 'Todos' },
+                      { id: 'confirmado', label: 'Confirmados' },
+                      { id: 'pendiente', label: 'Pendientes' },
+                      { id: 'reprogramar', label: 'Reprogramar' },
+                    ].map((f) => (
+                      <button
+                        key={f.id}
+                        onClick={() => setFiltroEstado(f.id)}
+                        className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                          filtroEstado === f.id
+                            ? 'bg-slate-900 text-white'
+                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
 
-                  return (
-                    <section key={diaKey} className="space-y-3">
-                      <div className="flex items-center justify-between border-b border-slate-200 pb-2">
-                        <h2 className="text-sm font-semibold capitalize text-slate-800">
-                          {tituloDia}
-                        </h2>
-                        <span className="text-xs font-medium text-slate-500">
-                          {lista.length} turno{lista.length !== 1 ? 's' : ''}
-                        </span>
-                      </div>
+                  <div className="flex items-center gap-2">
+                    <div className="relative w-full sm:w-56">
+                      <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                      <input
+                        type="text"
+                        value={busqueda}
+                        onChange={(e) => setBusqueda(e.target.value)}
+                        placeholder="Buscar paciente..."
+                        className="w-full rounded-xl border border-slate-300 py-1.5 pl-9 pr-3 text-sm focus:border-slate-500 focus:outline-none"
+                      />
+                    </div>
+                    <button
+                      onClick={cargarTurnos}
+                      title="Actualizar agenda"
+                      className="inline-flex items-center justify-center rounded-xl border border-slate-300 bg-white p-2 text-slate-700 hover:bg-slate-50"
+                    >
+                      <RefreshCw className={`h-4 w-4 ${cargandoTurnos ? 'animate-spin' : ''}`} />
+                    </button>
+                  </div>
+                </div>
 
-                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                        {lista.map((t) => (
-                          <div
-                            key={t.id}
-                            className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition hover:border-slate-300"
-                          >
-                            <div className="flex items-start justify-between gap-2">
-                              <div>
-                                <div className="text-lg font-bold text-slate-900">
-                                  {aHoraLocal(t.fecha_hora)} hs
-                                </div>
-                                <div className="mt-0.5 font-medium text-slate-800">
-                                  {t.paciente_nombre}
-                                </div>
-                                <div className="text-xs text-slate-500">+{t.telefono}</div>
-                              </div>
-                              {badgeEstado(t.estado)}
-                            </div>
+                {turnosPorDia.length === 0 ? (
+                  <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-12 text-center text-sm text-slate-400">
+                    {cargandoTurnos
+                      ? 'Cargando agenda...'
+                      : 'No hay turnos registrados para mostrar.'}
+                  </div>
+                ) : (
+                  <div className="space-y-6">
+                    {turnosPorDia.map(([diaKey, lista]) => {
+                      const [y, m, d] = diaKey.split('-')
+                      const fechaObj = new Date(Number(y), Number(m) - 1, Number(d))
+                      const tituloDia = fechaObj.toLocaleDateString('es-AR', {
+                        weekday: 'long',
+                        day: 'numeric',
+                        month: 'long',
+                      })
 
-                            <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3">
-                              <span className="text-[11px] font-medium text-slate-400">
-                                Recordatorio: {t.recordatorio_enviado ? 'Enviado' : 'En espera'}
-                              </span>
-
-                              <div className="flex items-center gap-1">
-                                <button
-                                  title="Confirmar"
-                                  onClick={() => cambiarEstado(t.id, 'confirmado')}
-                                  className="rounded-lg p-1.5 text-emerald-600 hover:bg-emerald-50"
-                                >
-                                  <Check className="h-4 w-4" />
-                                </button>
-                                <button
-                                  title="Marcar reprogramar"
-                                  onClick={() => cambiarEstado(t.id, 'reprogramar')}
-                                  className="rounded-lg p-1.5 text-amber-600 hover:bg-amber-50"
-                                >
-                                  <X className="h-4 w-4" />
-                                </button>
-                                <a
-                                  title="Abrir WhatsApp"
-                                  href={`https://wa.me/${t.telefono}`}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100"
-                                >
-                                  <MessageCircle className="h-4 w-4" />
-                                </a>
-                                <button
-                                  title="Cancelar y liberar horario"
-                                  onClick={() => eliminarTurno(t.id)}
-                                  className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50"
-                                >
-                                  <Trash2 className="h-4 w-4" />
-                                </button>
-                              </div>
-                            </div>
+                      return (
+                        <section key={diaKey} className="space-y-3">
+                          <div className="flex items-center justify-between border-b border-slate-200 pb-2">
+                            <h2 className="text-sm font-semibold capitalize text-slate-800">
+                              {tituloDia}
+                            </h2>
+                            <span className="text-xs font-medium text-slate-500">
+                              {lista.length} turno{lista.length !== 1 ? 's' : ''}
+                            </span>
                           </div>
-                        ))}
+
+                          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                            {lista.map((t) => (
+                              <div
+                                key={t.id}
+                                className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition hover:border-slate-300"
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <div>
+                                    <div className="text-lg font-bold text-slate-900">
+                                      {aHoraLocal(t.fecha_hora)} hs
+                                    </div>
+                                    <div className="mt-0.5 font-medium text-slate-800">
+                                      {t.paciente_nombre}
+                                    </div>
+                                    <div className="text-xs text-slate-500">+{t.telefono}</div>
+                                  </div>
+                                  {badgeEstado(t.estado)}
+                                </div>
+
+                                <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3">
+                                  <span className="text-[11px] font-medium text-slate-400">
+                                    Recordatorio: {t.recordatorio_enviado ? 'Enviado' : 'En espera'}
+                                  </span>
+
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      title="Confirmar"
+                                      onClick={() => cambiarEstado(t.id, 'confirmado')}
+                                      className="rounded-lg p-1.5 text-emerald-600 hover:bg-emerald-50"
+                                    >
+                                      <Check className="h-4 w-4" />
+                                    </button>
+                                    <button
+                                      title="Marcar reprogramar"
+                                      onClick={() => cambiarEstado(t.id, 'reprogramar')}
+                                      className="rounded-lg p-1.5 text-amber-600 hover:bg-amber-50"
+                                    >
+                                      <X className="h-4 w-4" />
+                                    </button>
+                                    <a
+                                      title="Abrir WhatsApp"
+                                      href={`https://wa.me/${t.telefono}`}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100"
+                                    >
+                                      <MessageCircle className="h-4 w-4" />
+                                    </a>
+                                    <button
+                                      title="Cancelar y liberar horario"
+                                      onClick={() => eliminarTurno(t.id)}
+                                      className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50"
+                                    >
+                                      <Trash2 className="h-4 w-4" />
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </section>
+                      )
+                    })}
+                  </div>
+                )}
+              </>
+            ) : (
+              /* Pestaña de configuración de días y horarios */
+              <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <h2 className="text-lg font-semibold text-slate-900">
+                      Días y horarios de atención
+                    </h2>
+                    <p className="text-sm text-slate-500">
+                      Activá o desactivá días y ajustá el rango e intervalo. Los cambios impactan al instante en la web de reservas.
+                    </p>
+                  </div>
+
+                  <button
+                    onClick={guardarConfigHorarios}
+                    disabled={guardandoConfig}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-700 disabled:opacity-50"
+                  >
+                    <Save className="h-4 w-4" />
+                    {guardandoConfig ? 'Guardando...' : 'Guardar cambios'}
+                  </button>
+                </div>
+
+                {configGuardadaMsg && (
+                  <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm font-medium text-slate-800">
+                    {configGuardadaMsg}
+                  </div>
+                )}
+
+                <div className="mt-5 divide-y divide-slate-100">
+                  {configHorarios.map((dia) => (
+                    <div
+                      key={dia.dia_semana}
+                      className="flex flex-col gap-3 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <label className="flex w-36 cursor-pointer items-center gap-2.5">
+                        <input
+                          type="checkbox"
+                          checked={dia.activo}
+                          onChange={(e) =>
+                            actualizarDiaConfig(dia.dia_semana, 'activo', e.target.checked)
+                          }
+                          className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                        />
+                        <span
+                          className={`text-sm font-semibold ${
+                            dia.activo ? 'text-slate-900' : 'text-slate-400 line-through'
+                          }`}
+                        >
+                          {dia.nombre_dia}
+                        </span>
+                      </label>
+
+                      <div className={`flex flex-wrap items-center gap-2 ${!dia.activo ? 'opacity-40 pointer-events-none' : ''}`}>
+                        <div className="flex items-center gap-1.5 text-xs text-slate-500">
+                          <span>Desde</span>
+                          <input
+                            type="time"
+                            value={dia.hora_inicio}
+                            onChange={(e) =>
+                              actualizarDiaConfig(dia.dia_semana, 'hora_inicio', e.target.value)
+                            }
+                            className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm text-slate-900"
+                          />
+                        </div>
+
+                        <div className="flex items-center gap-1.5 text-xs text-slate-500">
+                          <span>Hasta</span>
+                          <input
+                            type="time"
+                            value={dia.hora_fin}
+                            onChange={(e) =>
+                              actualizarDiaConfig(dia.dia_semana, 'hora_fin', e.target.value)
+                            }
+                            className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm text-slate-900"
+                          />
+                        </div>
+
+                        <div className="flex items-center gap-1.5 text-xs text-slate-500">
+                          <span>Cada</span>
+                          <select
+                            value={dia.intervalo_min}
+                            onChange={(e) =>
+                              actualizarDiaConfig(
+                                dia.dia_semana,
+                                'intervalo_min',
+                                Number(e.target.value)
+                              )
+                            }
+                            className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm text-slate-900"
+                          >
+                            <option value={15}>15 min</option>
+                            <option value={20}>20 min</option>
+                            <option value={30}>30 min</option>
+                            <option value={45}>45 min</option>
+                            <option value={60}>60 min</option>
+                          </select>
+                        </div>
                       </div>
-                    </section>
-                  )
-                })}
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
           </div>
